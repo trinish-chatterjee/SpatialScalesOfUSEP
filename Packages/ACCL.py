@@ -4,6 +4,7 @@ import numpy as np
 from scipy import ndimage
 from sklearn.neighbors import BallTree
 from sklearn.cluster import DBSCAN
+import tqdm
 import xarray as xr
 
 def get_connected_clusters_on_day_balltree(day_mask, max_distance_km, lats, lons, cluster_start, gridcell_area_np):
@@ -133,7 +134,7 @@ def run_ACCL(ds, max_distance, cluster_start = 2, drop_extra_vals = False, temps
 
     cluster_areas = {}
     
-    for d, date in enumerate(dates):
+    for d, date in enumerate(tqdm.tqdm(dates, desc=f"Processing Dataset", unit="day")):
         day_of_precip = data_np[d,:,:]
         day_of_percentile = percentiles_np[d,:,:]
 
@@ -163,11 +164,12 @@ def run_ACCL(ds, max_distance, cluster_start = 2, drop_extra_vals = False, temps
                 day_of_avg_percentile[mask] = avg_percentile_per_label[i]
 
             avg_percentile_np[d,:,:] = day_of_avg_percentile
-
+            
+        """
         if d % 100 == 0:
             print('\tDIST:', max_distance, '\t', date, '\t', len(list(cluster_areas.keys())))
             clusters['labels'] = (('time', 'lat', 'lon'), clusters_np)
-            """
+            
             day_of_dataset_for_debugging = xr.Dataset(
                 {
                     'labels': (['lat', 'lon'], clustered_data),
@@ -177,7 +179,7 @@ def run_ACCL(ds, max_distance, cluster_start = 2, drop_extra_vals = False, temps
             )
             #PrecipFigures.show_basic_USmap(day_of_dataset_for_debugging.labels, date, 'Label')
             PrecipFigures.show_basic_USmap(day_of_dataset_for_debugging.areas, date, 'Area Scale (km^2)')
-            """
+        """
     clusters['labels'] = (('time', 'lat', 'lon'), clusters_np)
     clusters['areas'] = (('time', 'lat', 'lon'), areas_np)
     if not drop_extra_vals:
