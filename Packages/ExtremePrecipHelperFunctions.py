@@ -16,13 +16,37 @@ from rasterio import features
 from affine import Affine
 import pandas as pd
 
-
 def great_circle(lat1, lon1, lat2, lon2):
     if lat1 == lat2 and lon1 == lon2:
         return 0.0
     else:
         lat1, lon1, lat2, lon2 = map(radians, [lat1, lon1, lat2, lon2])
         return 6371.009 * (acos(sin(lat1) * sin(lat2) + cos(lat1) * cos(lat2) * cos(lon1 - lon2)))
+
+def great_circle_vectorized(lat1, lon1, lat2, lon2):
+    """
+    Compute great-circle distance (in km) between one reference point (lat1, lon1)
+    and arrays of other points (lat2, lon2).
+    lat2 and lon2 must be NumPy arrays of the same shape.
+    """
+    # Convert all angles to radians
+    lat1_rad = np.radians(lat1)
+    lon1_rad = np.radians(lon1)
+    lat2_rad = np.radians(lat2)
+    lon2_rad = np.radians(lon2)
+
+    # Great-circle formula (cosine law)
+    cos_dist = (
+        np.sin(lat1_rad) * np.sin(lat2_rad)
+        + np.cos(lat1_rad) * np.cos(lat2_rad) * np.cos(lon1_rad - lon2_rad)
+    )
+
+    # Numerical safety: clamp values to [-1, 1]
+    cos_dist = np.clip(cos_dist, -1, 1)
+    
+    # Earth's mean radius (km)
+    R = 6371.009
+    return R * np.arccos(cos_dist)
 
 def haversine(lat1, lon1, lat2, lon2):
     # Haversine formula to calculate distance on a sphere
@@ -34,6 +58,84 @@ def haversine(lat1, lon1, lat2, lon2):
     distance = R * c
     return distance
 
+def calculate_gridcell_area(ds):
+    """
+    Calculate the surface area (km²) of each grid cell in a lat/lon dataset,
+    using half-cell distances on both sides to compute Δlat and Δlon.
+    Edge cells are left as NaN (no wrap-around).
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        Dataset with 1D coordinates 'lat' and 'lon' (in degrees).
+
+    Returns
+    -------
+    area_da : xarray.DataArray
+        (lat, lon) array giving the gridcell area in km².
+    """
+
+    # Extract coordinate values
+    lats = ds['lat'].values
+    lons = ds['lon'].values
+
+    nlat = len(lats)
+    nlon = len(lons)
+
+    # --- Compute delta-lat using half-cell distances ---
+    dlat = np.full(nlat, np.nan)
+    for i in range(1, nlat - 1):
+        dlat[i] = (np.abs(lats[i] - lats[i - 1]) / 2.0) + (np.abs(lats[i + 1] - lats[i]) / 2.0)
+    # edges remain NaN
+
+    # --- Compute delta-lon using half-cell distances ---
+    dlon = np.full(nlon, np.nan)
+    for j in range(1, nlon - 1):
+        dlon[j] = (np.abs(lons[j] - lons[j - 1]) / 2.0) + (np.abs(lons[j + 1] - lons[j]) / 2.0)
+    
+    # edges remain NaN
+    # Compute the "edges" of each gridcell in degrees
+    lat_n = lats + dlat / 2  # northern edge
+    lat_s = lats - dlat / 2  # southern edge
+    lon_e = lons + dlon / 2  # eastern edge
+    lon_w = lons - dlon / 2  # western edge
+
+    # 2D meshgrids for boundaries
+    lat_n2d, lon_e2d = np.meshgrid(lat_n, lon_e, indexing="ij")
+    lat_s2d, lon_w2d = np.meshgrid(lat_s, lon_w, indexing="ij")
+
+    lat2d, lon2d = np.meshgrid(lats, lons, indexing="ij")
+    
+    # Compute north–south height of each gridcell
+    north_south_km = haversine(
+        lat_n[:, None], lon2d,  # lat_n broadcast over lon
+        lat_s[:, None], lon2d
+    )
+    
+    # Compute east–west width of each gridcell
+    east_west_km = haversine(
+        lat2d, lon_w[None, :],  # lon_w broadcast over lat
+        lat2d, lon_e[None, :]
+    )
+
+    # --- Compute area (approx rectangle) ---
+    area = north_south_km * east_west_km
+
+    # Mask out invalid edges
+    area[~np.isfinite(area)] = np.nan
+    area[area <= 0] = np.nan
+
+    # Return as DataArray
+    area_da = xr.DataArray(
+        area,
+        dims=('lat', 'lon'),
+        coords={'lat': ds['lat'], 'lon': ds['lon']},
+        name='gridcell_area_km2',
+    )
+
+    return area_da
+
+    
 def get_area(p, gridspacing):
     lat_distance = haversine(p[0]-gridspacing/2, p[1], p[0]+gridspacing/2, p[1])
     lon_distance = haversine(p[0], p[1]-gridspacing/2, p[0], p[1]+gridspacing/2)
