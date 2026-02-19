@@ -317,6 +317,80 @@ def attach_US_climreg_info_fast(ds, path_to_climate_division_gf):
     )
     return ds
 
+def attach_custom_regions_fast(ds, path_to_region_file):
+    """
+    Vectorized spatial join: assign custom REGION_ID and NAME
+    to every (lat,lon) grid cell using a user-defined GeoJSON/shapefile.
+    """
+
+    # ---- load polygons ----
+    region_gdf = gpd.read_file(path_to_region_file)
+
+    # Ensure WGS84
+    if region_gdf.crs is None:
+        region_gdf.set_crs(epsg=4326, inplace=True)
+    else:
+        region_gdf = region_gdf.to_crs(epsg=4326)
+
+    # Ensure required columns exist
+    required_cols = ["REGION_ID", "NAME"]
+    for col in required_cols:
+        if col not in region_gdf.columns:
+            raise ValueError(f"Region file must contain column '{col}'")
+
+    # ---- build grid as points ----
+    lats = ds["lat"].values
+    lons = ds["lon"].values
+    lons_adj = adjust_longitude(lons)
+
+    nlat = len(lats)
+    nlon = len(lons)
+
+    JJ, II = np.meshgrid(np.arange(nlon), np.arange(nlat))
+    LON, LAT = np.meshgrid(lons_adj, lats)
+
+    pts_df = pd.DataFrame({
+        "i": II.ravel(),
+        "j": JJ.ravel(),
+        "lat": LAT.ravel(),
+        "lon": LON.ravel(),
+    })
+
+    gpts = gpd.GeoDataFrame(
+        pts_df,
+        geometry=gpd.points_from_xy(pts_df["lon"], pts_df["lat"]),
+        crs="EPSG:4326"
+    )
+
+    # ---- spatial join ----
+    joined = gpd.sjoin(
+        gpts,
+        region_gdf[["REGION_ID", "NAME", "geometry"]],
+        how="left",
+        predicate="intersects"
+    )
+
+    # Guard against overlapping polygons
+    if joined.duplicated(subset=["i", "j"]).any():
+        raise ValueError("Overlapping region polygons detected. Grid cell assigned to multiple regions.")
+
+    # ---- reshape back to (lat,lon) ----
+    def back(arr, dtype=float):
+        out = np.full((nlat, nlon), np.nan, dtype=dtype)
+        out[joined["i"], joined["j"]] = arr
+        return out
+
+    climreg = back(joined["REGION_ID"].to_numpy(dtype=float), dtype=float)
+    climregname = back(joined["NAME"].to_numpy(object), dtype=object)
+
+    # ---- attach as coordinates ----
+    ds = ds.assign_coords(
+        climreg     = (("lat","lon"), climreg),
+        climregname = (("lat","lon"), climregname),
+    )
+
+    return ds
+
 
 def attach_US_climreg_info_rasterize(ds, path_to_climate_division_gf):
     div_gdf = gpd.read_file(path_to_climate_division_gf)

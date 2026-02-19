@@ -116,7 +116,7 @@ def get_connected_clusters_on_day_dbscan(day_mask, max_distance_km, lats, lons, 
     return labels_2d, areas_2d, cluster_areas
 
 
-def run_ACCL(ds, max_distance, cluster_start = 2, drop_extra_vals = False, temps = None, mfc = None):
+def run_ACCL(ds, max_distance, cluster_start = 2, drop_extra_vals = False):
     print("Calculating Gridcell Area...")
     gridcell_area_np = calculate_gridcell_area(ds).values
     print("Done! Starting Up...")
